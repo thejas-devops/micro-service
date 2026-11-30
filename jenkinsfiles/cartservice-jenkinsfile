@@ -13,7 +13,7 @@ pipeline {
         ECR_REPOSITORY   = 'cartservice'
         ECR_REGISTRY     = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
         IMAGE_URI        = "${ECR_REGISTRY}/${ECR_REPOSITORY}"
-        DOCKER_CONTEXT   = 'src/cartservice/src'
+        BUILD_CONTEXT    = 'src/cartservice/src'
         DEPLOYMENT_FILE  = 'kubernetes-files/cartservice.yaml'
         SOURCE_BRANCH    = 'master'
         GIT_CREDENTIALS  = 'git-tokan'
@@ -26,7 +26,7 @@ pipeline {
                 checkout scm
                 sh '''
                     set -eu
-                    test -f "${DOCKER_CONTEXT}/Dockerfile"
+                    test -f "${BUILD_CONTEXT}/Dockerfile"
                     test -f "${DEPLOYMENT_FILE}"
                 '''
             }
@@ -34,13 +34,12 @@ pipeline {
 
         stage('Build Docker Image') {
             steps {
-                script {
-                    dir('src/cartservice/src') {
-                        sh 'docker system prune -f'
-                        sh 'docker container prune -f'
-                        sh 'docker build -t cartservice .'
-                    }
-                }
+                sh '''
+                    set -eu
+                    docker build --pull \\
+                      -t "${ECR_REPOSITORY}:${BUILD_NUMBER}" \\
+                      "${BUILD_CONTEXT}"
+                '''
             }
         }
 
