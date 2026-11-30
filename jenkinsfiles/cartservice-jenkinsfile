@@ -1,72 +1,107 @@
 pipeline {
-    agent any 
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+    }
+
+    environment {
+        AWS_REGION       = 'ap-south-1'
+        AWS_ACCOUNT_ID   = '968267516716'
+        ECR_REPOSITORY   = 'cartservice'
+        ECR_REGISTRY     = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+        IMAGE_URI        = "${ECR_REGISTRY}/${ECR_REPOSITORY}"
+        DOCKER_CONTEXT   = 'src/cartservice/src'
+        DEPLOYMENT_FILE  = 'kubernetes-files/cartservice.yaml'
+        SOURCE_BRANCH    = 'master'
+        GIT_CREDENTIALS  = 'git-tokan'
+    }
 
     stages {
-        stage('Cleaning Workspace') {
+        stage('Checkout') {
             steps {
                 cleanWs()
+                checkout scm
+                sh '''
+                    set -eu
+                    test -f "${DOCKER_CONTEXT}/Dockerfile"
+                    test -f "${DEPLOYMENT_FILE}"
+                '''
             }
         }
-        stage('Checkout from Git') {
+
+        stage('Build Docker Image') {
             steps {
-                git branch: 'master', url: 'https://github.com/gsharma1298/micro-service.git'
+                sh '''
+                    set -eu
+                    docker build --pull \\
+                      -t "${ECR_REPOSITORY}:${BUILD_NUMBER}" \\
+                      "${DOCKER_CONTEXT}"
+                '''
             }
         }
-        stage("Docker Image Build") {
+
+        stage('Login to Amazon ECR') {
             steps {
-                script {
-                    dir('src/cartservice/src') {
-                        sh 'docker system prune -f'
-                        sh 'docker container prune -f'
-                        sh 'docker build -t cartservice .'
-                    }
-                }
+                sh '''
+                    set -eu
+                    aws sts get-caller-identity
+                    aws ecr get-login-password --region "${AWS_REGION}" |
+                      docker login --username AWS --password-stdin "${ECR_REGISTRY}"
+                '''
             }
         }
-        stage("ECR Image Pushing") {
+
+        stage('Push Image to ECR') {
             steps {
-                script {
+                sh '''
+                    set -eu
+                    docker tag "${ECR_REPOSITORY}:${BUILD_NUMBER}" "${IMAGE_URI}:${BUILD_NUMBER}"
+                    docker push "${IMAGE_URI}:${BUILD_NUMBER}"
+                '''
+            }
+        }
+
+        stage('Update Kubernetes Manifest') {
+            steps {
+                withCredentials([string(credentialsId: "${GIT_CREDENTIALS}", variable: 'GIT_TOKEN')]) {
                     sh '''
-                    #Retrieve an authentication token and authenticate your Docker client to your registry. Use the AWS CLI:
-                    aws ecr get-login-password --region ap-south-1 | docker login --username AWS --password-stdin 253291597598.dkr.ecr.ap-south-1.amazonaws.com
+                        set -eu
+                        test -n "$GIT_TOKEN"
 
-                    #After the build completes, tag your image so you can push the image to this repository:
-                    docker tag cartservice:latest 253291597598.dkr.ecr.ap-south-1.amazonaws.com/cartservice:${BUILD_NUMBER}
+                        git config user.email "thejas21081@gmail.com"
+                        git config user.name "thejas-devops"
 
-                    #Run the following command to push this image to your newly created AWS repository:
-                   docker push 253291597598.dkr.ecr.ap-south-1.amazonaws.com/cartservice:${BUILD_NUMBER}
+                        sed -i -E "s#(^[[:space:]]*image:).*#\\1 ${IMAGE_URI}:${BUILD_NUMBER}#" "${DEPLOYMENT_FILE}"
+                        git add "${DEPLOYMENT_FILE}"
+
+                        if git diff --cached --quiet; then
+                            echo "No manifest change to commit."
+                            exit 0
+                        fi
+
+                        git commit -m "ci(cartservice): update image to build ${BUILD_NUMBER}"
+                        AUTH="$(printf '%s:%s' 'thejas-devops' "$GIT_TOKEN" | base64 | tr -d '\\n')"
+                        git -c http.extraheader="AUTHORIZATION: Basic $AUTH" \\
+                            push origin "HEAD:${SOURCE_BRANCH}"
                     '''
                 }
             }
         }
-        stage('Update Deployment file') {
-            environment {
-                GIT_REPO_NAME = "micro-service"
-                GIT_EMAIL = "gsharma1298@gmail.com"
-                GIT_USER_NAME = "gsharma1298"
-                IMAGE_NAME = "cartservice"
-                REPO_URL = "253291597598.dkr.ecr.ap-south-1.amazonaws.com/cartservice"
-                YAML_FILE = "cartservice.yaml"
-            }
-            steps {
-                dir('kubernetes-files') {
-                    withCredentials([string(credentialsId: 'git-tokan', variable: 'git_token')]) {
-                        sh '''
-                            git config user.email "${GIT_EMAIL}"
-                            git config user.name "${GIT_USER_NAME}"
-                            BUILD_NUMBER=${BUILD_NUMBER}
-                            echo $BUILD_NUMBER
+    }
 
-                            # push this image to your git hub
-                            sed -i "s#image:.*#image: ${REPO_URL}:$BUILD_NUMBER#g" ${YAML_FILE}
-                            git add .
-                            git commit -m "Update ${IMAGE_NAME} Image to version \${BUILD_NUMBER}"
-                            git push https://${git_token}@github.com/${GIT_USER_NAME}/${GIT_REPO_NAME} HEAD:master
-        
-                        '''
-                    }
-                }
-            }
+    post {
+        success {
+            echo "cartservice image pushed: ${IMAGE_URI}:${BUILD_NUMBER}"
+            echo "Manifest updated: ${DEPLOYMENT_FILE}"
+        }
+        failure {
+            echo "cartservice CI pipeline failed. Review the stage logs."
+        }
+        always {
+            sh 'docker image prune -f || true'
         }
     }
 }
