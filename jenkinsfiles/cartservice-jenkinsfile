@@ -34,12 +34,13 @@ pipeline {
 
         stage('Build Docker Image') {
             steps {
-                sh '''
-                    set -eu
-                    docker build --pull \\
-                      -t "${ECR_REPOSITORY}:${BUILD_NUMBER}" \\
-                      "${DOCKER_CONTEXT}"
-                '''
+                script {
+                    dir('src/cartservice/src') {
+                        sh 'docker system prune -f'
+                        sh 'docker container prune -f'
+                        sh 'docker build -t cartservice .'
+                    }
+                }
             }
         }
 
