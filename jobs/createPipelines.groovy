@@ -1,9 +1,6 @@
-def repoUrl = "https://github.com/gsharma1298/micro-service.git"
+def repoUrl = "https://github.com/thejas-devops/micro-service.git"
 
 def pipelineFiles = [
-    "adservice-jenkinsfile",
-    "cartservice-jenkinsfile",
-    "checkoutservice-jenkinsfile",
     "currencyservice-jenkinsfile",
     "emailservice-jenkinsfile",
     "frontend-jenkinsfile",
